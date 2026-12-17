@@ -20,7 +20,7 @@
 <div align="center">
 
 <h2>🌐 InfiniSplat v3 (SplatAnything): Gaussian Spacing Normalization<br>for Feed-Forward 3DGS across Arbitrary Scenes</h2>
-
+<p align="center"><strong>ICLR 2027</strong></p>
 <div align="center">
   <a href="https://zju3dv.github.io/SplatAnything/">
     <img src="https://img.shields.io/badge/Project-red?logo=googlechrome&logoColor=white" alt="SplatAnything project page">
