@@ -49,7 +49,7 @@
 
 InfiniSplat series are dedicated to developing high-quality feed-forward 3D Gaussian reconstruction models for autonomous driving, robot navigation, AR/VR and game development. All future development and updates for the InfiniSplat series take place in the [InfiniSplat repository](https://github.com/zju3dv/InfiniSplat). Please star and clone the main repository to follow the latest releases.
 
-<a name="what-can-InfiniSplat v3-do"></a>
+<a name="what-can-splatanything-do"></a>
 
 ## 🧩 What can InfiniSplat v3 do?
 
@@ -124,11 +124,11 @@ examples/object/
 └── prior_camera.json
 ```
 
-<a name="InfiniSplat v3-inference"></a>
+<a name="splatanything-inference"></a>
 
 ## 🚀 Inference
 
-Point `--input_path` at a scene directory and choose a mode. Inference uses all images in `images/`, with a default resolution of **756 × 756**。 You can also specify a different resolution with `--resolution W H` (supports input resolutions of 1K and above).
+Point `--input_path` at a scene directory and choose a mode. Inference uses all images in `images/`, with a default resolution of **756 × 756**. You can also specify a different resolution with `--resolution W H` (supports input resolutions of 1K and above).
 
 ```bash
 # RGB-only: 
