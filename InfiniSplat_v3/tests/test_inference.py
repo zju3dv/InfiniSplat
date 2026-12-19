@@ -18,6 +18,7 @@ from inference import load_config, main, parse_args, resolve_scene_inputs
 from src.models.models.rasterization import GaussianSplatRenderer, DPTDecoder
 from src.models.models.visual_transformer import VisualGeometryTransformer
 from src.utils.checkpoints import load_model_weights
+from src.utils.save_utils import save_gs_ply
 from src.utils.scene_io import build_views, load_cameras_json, preprocess_view, export_gaussians, export_points
 
 
@@ -441,6 +442,23 @@ class InferenceTests(unittest.TestCase):
         self.assertAlmostEqual(float(vertex['scale_0'][0]), np.log(0.1), places=6)
         self.assertAlmostEqual(float(vertex['opacity'][0]), 0)
         self.assertEqual(int(PlyData.read(self.root / 'points.ply')['vertex']['red'][0]), 255)
+
+    def test_gaussian_ply_rows_follow_3dgs_layout(self):
+        n = 5
+        means = torch.arange(n * 3, dtype=torch.float32).reshape(n, 3)
+        scales = torch.linspace(0.01, 0.3, n * 3).reshape(n, 3)
+        quats = torch.nn.functional.normalize(torch.arange(1., n * 4 + 1).reshape(n, 4), dim=-1)
+        dc = torch.linspace(-1, 1, n * 3).reshape(n, 3)
+        opacities = torch.linspace(0.1, 0.9, n)
+        save_gs_ply(self.root / 'rows.ply', means, scales, quats, dc, opacities, quantile_threshold=None)
+        vertex = PlyData.read(self.root / 'rows.ply')['vertex'].data
+        names = ('x', 'y', 'z', 'nx', 'ny', 'nz', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity',
+                 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3')
+        self.assertEqual(vertex.dtype.names, names)
+        # 3DGS storage: raw SH DC, opacity logit, log scale, wxyz quaternion, zero normals.
+        expected = torch.cat([means, torch.zeros(n, 3), dc, torch.logit(opacities)[:, None],
+                              scales.log(), quats], dim=1).numpy()
+        np.testing.assert_array_equal(np.stack([vertex[k] for k in names], axis=1), expected)
 
 
 if __name__ == '__main__':

@@ -106,7 +106,6 @@ def _build_gs_ply_data(means, scales, rotations, rgbs, opacities, quantile_thres
         attributes.append(f"rot_{i}")
 
     dtype_full = [(attribute, "f4") for attribute in attributes]
-    elements = np.empty(means.shape[0], dtype=dtype_full)
 
     # 3DGS / SuperSplat PLY storage convention (see process_ply_to_splat):
     #   color   = 0.5 + C0 * f_dc      -> store the SH DC coefficient (rgbs arg)
@@ -122,8 +121,10 @@ def _build_gs_ply_data(means, scales, rotations, rgbs, opacities, quantile_thres
         scales.log().detach().cpu().numpy(),
         rotations.detach().cpu().numpy(),
     )
-    attributes_data = np.concatenate(attributes_data, axis=1)
-    elements[:] = list(map(tuple, attributes_data))
+    # All fields are float32: view the row-major matrix as PLY rows instead of building
+    # one Python tuple per Gaussian, which cost seconds and GBs of RAM on large scenes.
+    attributes_data = np.ascontiguousarray(np.concatenate(attributes_data, axis=1), dtype=np.float32)
+    elements = attributes_data.view(dtype_full).reshape(-1)
 
     return PlyData([PlyElement.describe(elements, "vertex")])
 
