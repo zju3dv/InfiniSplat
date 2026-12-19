@@ -3,7 +3,7 @@
 import torch
 import torch.nn as nn
 from src.models.utils.geometry import depth_to_world_coords_points
-from src.utils.point_filter import flying_point_mask
+from src.utils.point_filter import flying_point_mask, free_space_mask
 
 def da3_pose_align_factor(pred_c2w: torch.Tensor, ref_c2w: torch.Tensor) -> torch.Tensor:
     """Depth-alignment factor mapping PREDICTED-scale depth into the ref-camera scale.
@@ -40,6 +40,26 @@ def da3_pose_align_factor(pred_c2w: torch.Tensor, ref_c2w: torch.Tensor) -> torc
             factor[b] = torch.median(ref_d[b][vb] / pred_d[b][vb]).clamp_min(1.0e-6)
     return factor                                              # [B]
 
+def sim3_align_poses(pred_c2w: torch.Tensor, ref_c2w: torch.Tensor) -> torch.Tensor:
+    """Similarity-align predicted camera-to-world matrices to the reference cameras' frame.
+
+    The rotation best maps predicted onto reference orientations (SVD of the summed relative
+    rotations), the scale is da3_pose_align_factor's, and the translation matches the mean
+    camera center. Orientations keep this defined for zero-baseline references (e.g. panorama
+    views sharing one center), where the scale stays 1. Returns [B, S, 4, 4].
+    """
+    pred = pred_c2w.float()
+    scale = da3_pose_align_factor(pred, ref_c2w)                         # [B]
+    u, _, vh = torch.linalg.svd((ref_c2w[..., :3, :3].float() @ pred[..., :3, :3].transpose(-1, -2)).sum(1))
+    sign = torch.ones_like(u[..., 0])
+    sign[:, 2] = torch.det(u @ vh).sign()                                # proper rotation, no reflection
+    rotation = u @ torch.diag_embed(sign) @ vh                           # [B, 3, 3]
+    centers = scale[:, None, None] * pred[..., :3, 3] @ rotation.transpose(-1, -2)
+    aligned = pred.clone()
+    aligned[..., :3, :3] = rotation[:, None] @ pred[..., :3, :3]
+    aligned[..., :3, 3] = centers + (ref_c2w[..., :3, 3].float() - centers).mean(1, keepdim=True)
+    return aligned
+
 class DPTDecoder(nn.Module):
     def __init__(self, decode_chunk_size=8):
         super().__init__()
@@ -73,7 +93,8 @@ class GaussianSplatRenderer(nn.Module):
     def __init__(self, use_gt_camera=False, spacing_target=0.0013227513,
                  voxel_size=0.0018, max_scale_pct=99.8, decode_chunk_size=8,
                  filter_flying_points_infer=False, filter_sky_infer=False,
-                 filter_large_scale_infer=True, max_scale_abs=None):
+                 filter_large_scale_infer=True, max_scale_abs=None, filter_conf_pct=None,
+                 filter_depth_mask=False, filter_free_space=None, aligned_cameras=False):
         super().__init__()
         self.use_gt_camera = use_gt_camera
         self.spacing_target = spacing_target
@@ -83,6 +104,10 @@ class GaussianSplatRenderer(nn.Module):
         self.filter_flying_points_infer = filter_flying_points_infer
         self.filter_sky_infer = filter_sky_infer
         self.filter_large_scale_infer = filter_large_scale_infer
+        self.filter_conf_pct = filter_conf_pct
+        self.filter_depth_mask = filter_depth_mask
+        self.filter_free_space = filter_free_space
+        self.aligned_cameras = aligned_cameras
         self.decoder = DPTDecoder(decode_chunk_size)
 
     def normalize_gaussian_spacing(self, depth, poses, intrinsics, predicted_poses,
@@ -132,6 +157,9 @@ class GaussianSplatRenderer(nn.Module):
         depth = geometry['depth'].reshape(batch, count, height, width)
         cameras = views if self.use_gt_camera else geometry
         poses, intrinsics = cameras['camera_poses'], cameras['camera_intrs']
+        if self.aligned_cameras:
+            # Stay in the supplied frame, but unproject depth with the geometry model's own cameras.
+            poses, intrinsics = sim3_align_poses(geometry['camera_poses'], poses), geometry['camera_intrs']
         sky_keep = views.get('depthmap') if self.filter_sky_infer else None
         sky_keep = sky_keep >= 0 if sky_keep is not None else None
 
@@ -153,6 +181,15 @@ class GaussianSplatRenderer(nn.Module):
                     keep[b] &= scale[b] <= scale[b].float().kthvalue(k).values
         if self.filter_flying_points_infer:
             keep &= flying_point_mask(depth, valid_mask=views.get('valid_mask'))
+        if self.filter_conf_pct is not None:
+            conf = geometry['depth_conf'].reshape(batch, -1)
+            k = min(round(self.filter_conf_pct / 100 * conf.shape[1]) + 1, conf.shape[1])
+            for b in range(batch):
+                keep[b] &= conf[b] >= conf[b].float().kthvalue(k).values
+        if self.filter_depth_mask:
+            keep &= geometry['depth_mask_logits'].reshape(batch, -1) > 0
+        if self.filter_free_space:
+            keep &= free_space_mask(splats['means'], depth, poses, intrinsics, self.filter_free_space)
         if sky_keep is not None:
             keep &= sky_keep.reshape(batch, -1)
         result = dict(geometry)
