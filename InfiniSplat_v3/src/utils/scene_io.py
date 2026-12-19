@@ -51,11 +51,12 @@ def preprocess_view(image: 'PIL.Image.Image', K: np.ndarray=None, resolution_wh=
     return (img_t, K_t, torch.from_numpy(np.ascontiguousarray(depthmap, dtype=np.float32)))
 
 def crop_report(image_size, K=None, resolution_wh=(756, 756)):
-    """Return (fraction of the image area preprocess_view keeps, aspect-matched (W, H)).
+    """Return (fraction of the frame kept, frame (w, h), aspect-matched (W, H)) for preprocess_view.
 
-    Mirrors preprocess_view: crop symmetrically around the rounded principal point, resize to
-    cover resolution_wh, then center-crop. The suggested resolution follows the crop's aspect
-    ratio in multiples of 14 without exceeding the pixel budget of resolution_wh.
+    The frame is preprocess_view's symmetric crop around the rounded principal point (the whole
+    image when it is centered); no resolution can enlarge it. Resizing the frame to cover
+    resolution_wh and center-cropping keeps the returned fraction of it. The suggested resolution
+    follows the frame's aspect ratio in multiples of 14 without exceeding the pixel budget.
     """
     (width, height) = image_size
     K = _centered_default_intrinsics(image_size) if K is None else np.asarray(K, dtype=np.float32)
@@ -63,11 +64,11 @@ def crop_report(image_size, K=None, resolution_wh=(756, 756)):
     (crop_w, crop_h) = (2 * min(cx, width - cx), 2 * min(cy, height - cy))
     (out_w, out_h) = resolution_wh
     scale = max(out_w / crop_w, out_h / crop_h)
-    coverage = out_w * out_h / (scale * scale * width * height)
+    coverage = out_w * out_h / (scale * scale * crop_w * crop_h)
     budget = out_w * out_h
     suggestion = tuple(max(14, int(math.sqrt(budget * a / b) // 14) * 14)
                        for (a, b) in ((crop_w, crop_h), (crop_h, crop_w)))
-    return (coverage, suggestion)
+    return (coverage, (crop_w, crop_h), suggestion)
 
 def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756), device='cpu', cam_align: bool=True, sky_segmenter: 'SkySegmenter'=None, sky_max_fraction: float=0.95):
     (img_paths, scene_name) = prepare_input(input_path)
@@ -90,9 +91,9 @@ def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756
         K = intr_map[stem] if has_camera_prior else None
         image = PIL.Image.open(p)
         out = preprocess_view(image, K, resolution_wh, depthmap=prior_d)
-        (coverage, suggestion) = crop_report(image.size, K, resolution_wh)
+        (coverage, frame, suggestion) = crop_report(image.size, K, resolution_wh)
         if worst_crop is None or coverage < worst_crop[0]:
-            worst_crop = (coverage, image.size, suggestion)
+            worst_crop = (coverage, frame, suggestion)
         if prior_d is None:
             (img_t, K2) = out
         else:
@@ -110,11 +111,11 @@ def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756
                 print(f"[SkySeg] '{stem}': sky fraction {frac:.2%} > {sky_max_fraction:.0%} -> leaving view UNFILTERED (likely false positive).")
                 sky = np.zeros_like(sky)
             sky_masks.append(torch.from_numpy(sky))
-    (coverage, (width, height), (suggested_w, suggested_h)) = worst_crop
+    (coverage, (frame_w, frame_h), (suggested_w, suggested_h)) = worst_crop
     if coverage < 0.9:
         print(f'[Warning] --resolution {resolution_wh[0]} {resolution_wh[1]} keeps {coverage:.0%} of '
-              f'{width}x{height} inputs (center crop); for the full frame use '
-              f'--resolution {suggested_w} {suggested_h}.')
+              f'{frame_w}x{frame_h} input frames (center crop); --resolution {suggested_w} '
+              f'{suggested_h} matches their aspect ratio.')
     imgs = torch.stack(imgs).unsqueeze(0).to(device)
     views = {'img': imgs}
     if has_camera_prior:

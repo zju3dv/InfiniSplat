@@ -55,16 +55,18 @@ class InferenceTests(unittest.TestCase):
         self.assertAlmostEqual(intrinsic[0, 0].item(), 50, places=5)
         self.assertAlmostEqual(intrinsic[1, 1].item(), 50, places=5)
 
-    def test_crop_report_measures_kept_area_and_suggests_aspect_matched_resolution(self):
-        coverage, suggestion = crop_report((1920, 1080), None, (756, 756))
+    def test_crop_report_measures_kept_frame_and_suggests_aspect_matched_resolution(self):
+        coverage, frame, suggestion = crop_report((1920, 1080), None, (756, 756))
         self.assertAlmostEqual(coverage, 0.5625, places=4)
-        self.assertEqual(suggestion, (1008, 560))
-        self.assertEqual(crop_report((1024, 1024), None, (756, 756)), (1.0, (756, 756)))
-        self.assertEqual(crop_report((3024, 4032), None, (756, 756))[1], (644, 868))
+        self.assertEqual((frame, suggestion), ((1920, 1080), (1008, 560)))
+        self.assertEqual(crop_report((1024, 1024), None, (756, 756)), (1.0, (1024, 1024), (756, 756)))
+        self.assertEqual(crop_report((3024, 4032), None, (756, 756))[2], (644, 868))
+        # Pose mode: the frame is the symmetric crop around the principal point (600x1000 here).
+        # No --resolution can enlarge it, so coverage is measured within that frame.
         off_center = np.array([[800., 0, 300], [0, 800, 500], [0, 0, 1]])
-        coverage, suggestion = crop_report((1000, 1000), off_center, (756, 756))
-        self.assertAlmostEqual(coverage, 0.36, places=4)
-        self.assertEqual(suggestion, (574, 966))
+        coverage, frame, suggestion = crop_report((1000, 1000), off_center, (756, 756))
+        self.assertAlmostEqual(coverage, 0.6, places=4)
+        self.assertEqual((frame, suggestion), ((600, 1000), (574, 966)))
 
     def test_build_views_warns_once_when_resolution_crops_inputs(self):
         folder = self.root / 'mixed/images'
@@ -82,6 +84,25 @@ class InferenceTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             build_views(str(folder), resolution_wh=(168, 112))
         self.assertNotIn('[Warning]', out.getvalue())
+
+    def test_following_the_crop_suggestion_clears_the_warning(self):
+        folder = self.root / 'wide/images'
+        folder.mkdir(parents=True)
+        Image.new('RGB', (1920, 1080)).save(folder / 'b.png')
+        cameras = self.root / 'wide/prior_camera.json'
+        cameras.write_text(json.dumps({  # principal point 150 px right of center
+            'extrinsics': [{'camera_id': 'b', 'matrix': np.eye(4).tolist()}],
+            'intrinsics': [{'camera_id': 'b', 'matrix': [[1000, 0, 1110], [0, 1000, 540], [0, 0, 1]]}]}))
+        for camera_path in (None, str(cameras)):
+            with self.subTest(pose=camera_path is not None):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    build_views(str(folder), camera_path, resolution_wh=(756, 756))
+                suggested = tuple(map(int, re.findall(r'--resolution (\d+) (\d+)', out.getvalue())[-1]))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    build_views(str(folder), camera_path, resolution_wh=suggested)
+                self.assertNotIn('[Warning]', out.getvalue())
 
     def test_camera_matching_and_first_view_alignment(self):
         folder = self.images()
