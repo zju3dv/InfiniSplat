@@ -14,8 +14,7 @@ from PIL import Image
 from plyfile import PlyData
 from unittest.mock import patch
 
-from validation import load_config, main, parse_args
-from inference import resolve_scene_inputs
+from inference import load_config, main, parse_args, resolve_scene_inputs
 from src.models.models.rasterization import GaussianSplatRenderer, DPTDecoder
 from src.models.models.visual_transformer import VisualGeometryTransformer
 from src.utils.checkpoints import load_model_weights
@@ -26,7 +25,8 @@ class InferenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Resolve symlinked temp dirs (macOS /var -> /private/var), as resolve_scene_inputs does.
+        self.root = Path(self.tmp.name).resolve()
 
     def images(self):
         folder = self.root / 'scene/images'
@@ -249,7 +249,7 @@ class InferenceTests(unittest.TestCase):
                 load_config(args)
 
     def test_documented_camera_json_matches_loader(self):
-        guide = (Path(__file__).resolve().parents[1] / 'prepare_data.md').read_text()
+        guide = (Path(__file__).resolve().parents[1] / 'docs/prepare_data.md').read_text()
         data = json.loads(re.search(r'```json\n(.*?)\n```', guide, re.S).group(1))
         path = self.root / 'prior_camera.json'
         path.write_text(json.dumps(data))
