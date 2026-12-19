@@ -167,16 +167,25 @@ class GaussianSplatRenderer(nn.Module):
     def merge_voxels(self, splats, keep):
         output = {k: [] for k in ('means', 'quats', 'scales', 'opacities', 'sh')}
         for b in range(splats['means'].shape[0]):
-            scene = {k: v[b][keep[b]] for k, v in splats.items()}
+            # Drop non-finite Gaussians: NaN/inf centers can corrupt voxel keys across the scene.
+            valid = keep[b].clone()
+            for name in ('means', 'weights', 'quats', 'scales', 'sh'):
+                valid &= splats[name][b].reshape(len(valid), -1).isfinite().all(dim=-1)
+            scene = {k: v[b][valid] for k, v in splats.items()}
             if not len(scene['means']):
                 for k in output:
                     output[k].append(scene[k])
                 continue
             coords = (scene['means'] / self.voxel_size).floor().long()
             coords = coords - coords.min(dim=0).values
-            dims = coords.max(dim=0).values + 1
-            keys = coords[:, 0] * dims[1] * dims[2] + coords[:, 1] * dims[2] + coords[:, 2]
-            unique, inverse = torch.unique(keys, return_inverse=True)
+            dims = (coords.max(dim=0).values + 1).tolist()
+            if dims[0] * dims[1] * dims[2] <= torch.iinfo(torch.int64).max:
+                keys = coords[:, 0] * dims[1] * dims[2] + coords[:, 1] * dims[2] + coords[:, 2]
+                unique, inverse = torch.unique(keys, return_inverse=True)
+            else:
+                # Flat int64 keys would wrap and alias distinct voxels (v2's merge guards the same
+                # overflow). Row-wise unique keeps the same lexicographic voxel order.
+                unique, inverse = torch.unique(coords, dim=0, return_inverse=True)
             weights = scene['weights']
             sums = weights.new_zeros(len(unique)).scatter_add_(0, inverse, weights).clamp_min(1e-8)
             for name in output:

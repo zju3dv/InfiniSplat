@@ -303,6 +303,28 @@ class InferenceTests(unittest.TestCase):
         torch.testing.assert_close(merged['opacities'][0], torch.tensor([2.5, 2.]))
         self.assertEqual(renderer.merge_voxels(splats, torch.zeros(1, 3, dtype=torch.bool))['means'][0].shape, (0, 3))
 
+    def merge_fixture(self, means, scales=None, dtype=torch.float32):
+        n = len(means)
+        return dict(means=torch.tensor([means], dtype=dtype), weights=torch.ones(1, n),
+                    scales=torch.tensor([scales or [[1.] * 3] * n]),
+                    quats=torch.tensor([[[1., 0., 0., 0.]] * n]),
+                    opacities=torch.full((1, n), 0.5), sh=torch.zeros(1, n, 1, 3))
+
+    def test_voxel_merge_keeps_voxels_whose_flat_index_would_overflow(self):
+        far = float(2 ** 32 - 1)  # float64 stays exact, so the int64 flat key wraps to a collision
+        splats = self.merge_fixture([[0., 0., 0.], [1., 0., 0.], [0., far, far]], dtype=torch.float64)
+        merged = GaussianSplatRenderer(voxel_size=1).merge_voxels(splats, torch.ones(1, 3, dtype=torch.bool))
+        torch.testing.assert_close(merged['means'][0], splats['means'][0, [0, 2, 1]])
+
+    def test_voxel_merge_drops_non_finite_gaussians(self):
+        renderer, inf, nan = GaussianSplatRenderer(voxel_size=1), float('inf'), float('nan')
+        keep = lambda n: torch.ones(1, n, dtype=torch.bool)
+        merged = renderer.merge_voxels(self.merge_fixture([[0.5, 0, 0], [inf, 0, 0], [2.5, 0, 0]]), keep(3))
+        torch.testing.assert_close(merged['means'][0], torch.tensor([[0.5, 0., 0.], [2.5, 0., 0.]]))
+        merged = renderer.merge_voxels(self.merge_fixture([[0.5, 0, 0], [0.6, 0, 0]], [[1.] * 3, [nan] * 3]), keep(2))
+        torch.testing.assert_close(merged['scales'][0], torch.ones(1, 3))
+        self.assertEqual(renderer.merge_voxels(self.merge_fixture([[nan, 0, 0]]), keep(1))['means'][0].shape, (0, 3))
+
     def test_gaussian_spacing_normalization_sets_spacing_and_preserves_geometry(self):
         renderer = GaussianSplatRenderer(spacing_target=0.125)
         depth = torch.tensor([4., 6.]).reshape(2, 1, 1, 1).repeat(1, 2, 2, 2)
