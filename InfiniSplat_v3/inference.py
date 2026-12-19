@@ -45,6 +45,16 @@ def parse_args(argv=None):
     parser.add_argument('--ckpt_path', help='Complete Gaussian student checkpoint (.ckpt/.pth/.safetensors).')
     parser.add_argument('--geometry_ckpt_path', help='WorldMirror-2 geometry checkpoint.')
     parser.add_argument('--opacity_thresh', type=float, help='Override the exported Gaussian opacity threshold.')
+    parser.add_argument('--filter_flying_points', action='store_true',
+                        help='Drop pixels at depth discontinuities (sets YAML filter_flying_points_infer).')
+    parser.add_argument('--filter_conf_pct', type=float, metavar='P',
+                        help='Drop the P%% least-confident depth pixels of the scene, e.g. 20.')
+    parser.add_argument('--filter_depth_mask', action='store_true',
+                        help="Drop pixels the geometry model's depth mask marks invalid.")
+    parser.add_argument('--filter_free_space', type=int, metavar='N',
+                        help='Drop points lying in front of the depth that N or more other views see, e.g. 2.')
+    parser.add_argument('--aligned_cameras', action='store_true',
+                        help="Pose mode: unproject depth with the geometry model's cameras, aligned to the supplied ones.")
     parser.add_argument('--no_cam_align', action='store_true', help='Keep supplied camera frame; default anchors to camera 0.')
     parser.add_argument('--no_depth_rgb', action='store_true', help='Skip per-view RGB and depth export.')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda')
@@ -57,6 +67,10 @@ def parse_args(argv=None):
         parser.error('--sky_max_fraction must be in [0, 1].')
     if args.opacity_thresh is not None and not 0 <= args.opacity_thresh <= 1:
         parser.error('--opacity_thresh must be in [0, 1].')
+    if args.filter_conf_pct is not None and not 0 <= args.filter_conf_pct < 100:
+        parser.error('--filter_conf_pct must be in [0, 100).')
+    if args.filter_free_space is not None and args.filter_free_space < 1:
+        parser.error('--filter_free_space must be at least 1.')
     return args
 
 
@@ -87,6 +101,8 @@ def load_config(args):
     if bool(cfg.wrapper.enable_cond) != bool(cfg.wrapper.model.use_gt_camera):
         raise ValueError('enable_cond and use_gt_camera must both be true (pose-conditioned) '
                          'or both false (RGB-only).')
+    if args.aligned_cameras and not cfg.wrapper.enable_cond:
+        raise ValueError('--aligned_cameras requires pose mode (--mode pose).')
     args.images_path, args.cameras = resolve_scene_inputs(args.input_path, bool(cfg.wrapper.enable_cond))
     if args.ckpt_path:
         cfg.wrapper.SplatAnything_pretrained = args.ckpt_path
@@ -94,6 +110,8 @@ def load_config(args):
         cfg.wrapper.worldmirror2_pretrained = args.geometry_ckpt_path
     if args.opacity_thresh is not None:
         cfg.wrapper.infer_opacity_thresh = args.opacity_thresh
+    if args.filter_flying_points:
+        cfg.wrapper.model.filter_flying_points_infer = True
     if not 0 <= cfg.wrapper.infer_opacity_thresh <= 1:
         raise ValueError('infer_opacity_thresh must be in [0, 1].')
     if cfg.wrapper.model.gs_voxel_size <= 0:
@@ -142,7 +160,10 @@ def main(argv=None):
     # Architecture, positional encoding, spacing normalization, and chunking use code defaults.
     model = GaussianWorldMirror(**OmegaConf.to_container(cfg.wrapper.model),
                                 enable_cond=bool(cfg.wrapper.enable_cond),
-                                filter_sky_infer=args.sky_seg)
+                                filter_sky_infer=args.sky_seg, filter_conf_pct=args.filter_conf_pct,
+                                filter_depth_mask=args.filter_depth_mask,
+                                filter_free_space=args.filter_free_space,
+                                aligned_cameras=args.aligned_cameras)
     teacher = GeometryWorldMirror(enable_cond=bool(cfg.wrapper.enable_cond))
     load_model_weights(model, cfg.wrapper.SplatAnything_pretrained)
     load_model_weights(teacher, cfg.wrapper.worldmirror2_pretrained)

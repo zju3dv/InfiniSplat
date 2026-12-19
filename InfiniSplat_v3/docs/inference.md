@@ -22,6 +22,11 @@ Inference options come from the command line and [configs/inference.yaml](../con
 | `--geometry_ckpt_path` | Use YAML weight path | Override the WorldMirror-2 geometry checkpoint |
 | `--ckpt_path` | Use YAML weight path | Override the complete Gaussian student checkpoint |
 | `--opacity_thresh` | Use YAML value (`0.05`) | Minimum opacity retained in `gaussians.ply`, in `[0, 1]`; does not filter `points.ply` |
+| `--filter_flying_points` | Use YAML value (`false`) | Drop pixels at depth discontinuities; sets `wrapper.model.filter_flying_points_infer` |
+| `--filter_conf_pct P` | Off | Drop the `P`% least-confident depth pixels of the scene, `P` in `[0, 100)`; see [Reducing floaters](#reducing-floaters) |
+| `--filter_depth_mask` | Off | Drop pixels the geometry model's depth-mask head marks invalid |
+| `--filter_free_space N` | Off | Drop points lying in front of the depth that `N` or more other views see; `N` ≥ 1 |
+| `--aligned_cameras` | Off | Pose mode only: unproject depth with the geometry model's own cameras, similarity-aligned to the supplied cameras |
 | `--sky_seg` | Off | Enable both sky segmentation and sky filtering before voxel merging |
 | `--sky_onnx_path` | Repository `checkpoints/skyseg.onnx` | Sky ONNX model; used only with `--sky_seg` |
 | `--sky_max_fraction` | `0.95` | If a view's sky fraction exceeds this value, leave that view unfiltered to guard against false positives; range `[0, 1]` |
@@ -53,6 +58,18 @@ Defaults below are from [configs/inference.yaml](../configs/inference.yaml). Use
 Both scale thresholds apply when set; neither applies when `filter_large_scale_infer=false`. Depth-discontinuity, scale, and sky filters affect both `points.ply` and `gaussians.ply` before voxel merging. The opacity threshold applies only to the final Gaussian export.
 
 Model architecture, positional encoding, DPT decoding, `spacing_median` normalization (per-pixel spacing and geometric mean focal), and decode chunking use fixed code defaults. Voxel merging is always enabled, with its voxel size controlled by `gs_voxel_size`. The YAML accepts exactly the fields shown above; missing or additional fields are rejected.
+
+## Reducing floaters
+
+Pose mode unprojects the geometry model's depth with the supplied cameras, reconciled with them by one scale factor per scene. Where a view's depth disagrees with the supplied poses, or blends foreground and background at an object edge, its points land in free space as floaters. The options below are off by default and can be combined; like the sky and scale filters, each removes pixels from both `points.ply` and `gaussians.ply` before voxel merging.
+
+- `--filter_conf_pct P` ranks all pixels of the scene by the geometry model's depth confidence and drops the lowest `P`%.
+- `--filter_depth_mask` drops pixels whose depth-mask logit is not positive.
+- `--filter_flying_points` drops pixels whose 3 × 3 neighborhood spans more than 3% relative depth.
+- `--filter_free_space N` projects every point into every view and drops it when it lies more than 5% in front of `N` or more views' depth (the nearest depth within one pixel). It costs one projection per point and view.
+- `--aligned_cameras` keeps the model conditioned on, and the output in, the supplied camera frame, but builds the cloud from the geometry model's own cameras, similarity-aligned to the supplied ones, so every view's depth matches its camera. `cameras.json` then holds these aligned cameras and the model's intrinsics.
+
+The options are recorded in `run.json`; `--filter_flying_points` also appears in `config.yaml`.
 
 ## Output files — formats, coordinate frames, and scale
 

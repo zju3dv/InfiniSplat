@@ -198,6 +198,7 @@ To use the prepared panorama example, replace `data/my_pano` above with `example
 | `--resolution W H` | Model input size; defaults to `756 756`, with positive multiples of 14 |
 | `--sky_seg` | Remove sky; requires the optional ONNX model |
 | `--opacity_thresh` | Minimum opacity retained in the exported Gaussian PLY |
+| `--filter_conf_pct`, `--filter_free_space`, … | Optional floater filters, off by default; see [Reducing floaters](docs/inference.md#reducing-floaters) |
 
 See **[the full inference reference](docs/inference.md)** for defaults, checkpoints, filtering, voxel merging, and output coordinates. Run `python inference.py --help` for CLI options.
 
