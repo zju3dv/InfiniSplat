@@ -29,7 +29,7 @@ Inference options come from the command line and [configs/inference.yaml](../con
 | `--no_depth_rgb` | Off | Skip per-view `rgb/` and `depth/` exports |
 | `--device` | `cuda` | Inference device: `cuda` or `cpu`; CPU is intended for slow smoke runs |
 
-Without `--mode`, the YAML camera settings apply. The supplied YAML defaults to RGB. Bundled examples and custom data use the same scene layout. Legacy `--pose_condition` / `--no_pose_condition` flags and the lightweight `validation.py` entry point remain available. The mode flags are mutually exclusive with `--mode`. The two YAML flags must agree: both `false` for RGB-only inference or both `true` for pose conditioning. A mismatched pair, missing `images/`, or missing `prior_camera.json` in pose mode produces an error. Pose conditioning uses pose and ray conditions `[1, 0, 1]`; depth is always predicted by the geometry model.
+Without `--mode`, the YAML camera settings apply. The supplied YAML defaults to RGB. Bundled examples and custom data use the same scene layout. Legacy `--pose_condition` / `--no_pose_condition` flags remain available. The mode flags are mutually exclusive with `--mode`. The two YAML flags must agree: both `false` for RGB-only inference or both `true` for pose conditioning. A mismatched pair, missing `images/`, or missing `prior_camera.json` in pose mode produces an error. Pose conditioning uses pose and ray conditions `[1, 0, 1]`; depth is always predicted by the geometry model.
 
 The sky ONNX model must accept ImageNet-normalized RGB at 320 × 320 and return sky probability in its first output. `--sky_seg` is the only sky-removal switch and has no separate YAML setting. Without it, no sky model or ONNX runtime is needed. When enabled, sky masks also exclude sky pixels from scale estimation; the CLI choice is recorded in `run.json`.
 
@@ -40,14 +40,14 @@ Defaults below are from [configs/inference.yaml](../configs/inference.yaml). Use
 | Key | Default | Meaning |
 |---|---|---|
 | `wrapper.worldmirror2_pretrained` | `checkpoints/worldmirror2.safetensors` | WorldMirror-2 geometry weights; overridden by `--geometry_ckpt_path` |
-| `wrapper.SplatAnything_pretrained` | `checkpoints/splatanything.ckpt` | Complete stage-1 Gaussian student weights; overridden by `--ckpt_path` |
+| `wrapper.SplatAnything_pretrained` | `checkpoints/SplatAnything.ckpt` | Complete stage-1 Gaussian student weights; overridden by `--ckpt_path` |
 | `wrapper.enable_cond` | `false` | Enable camera conditioning; must match `wrapper.model.use_gt_camera` |
 | `wrapper.infer_opacity_thresh` | `0.05` | Gaussian export opacity threshold in `[0, 1]`; overridden by `--opacity_thresh` |
 | `wrapper.model.use_gt_camera` | `false` | Use supplied cameras for reconstruction; must match `wrapper.enable_cond` |
 | `wrapper.model.filter_flying_points_infer` | `false` | Drop pixels at depth discontinuities before export and merging |
 | `wrapper.model.filter_large_scale_infer` | `true` | Enable absolute and percentile Gaussian-scale filtering |
 | `wrapper.model.max_scale_abs` | `null` | Maximum Gaussian axis scale in the normalized cloud frame; positive or `null` to disable this threshold |
-| `wrapper.model.max_scale_pct` | `99.5` | Keep scales up to this percentile; range `(0, 100]`, or `null` to disable this threshold |
+| `wrapper.model.max_scale_pct` | `99.8` | Keep scales up to this percentile; range `(0, 100]`, or `null` to disable this threshold |
 | `wrapper.model.gs_voxel_size` | `0.002` | Positive voxel size for weighted Gaussian merging in the normalized cloud frame |
 
 Both scale thresholds apply when set; neither applies when `filter_large_scale_infer=false`. Depth-discontinuity, scale, and sky filters affect both `points.ply` and `gaussians.ply` before voxel merging. The opacity threshold applies only to the final Gaussian export.

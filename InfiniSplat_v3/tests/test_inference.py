@@ -14,19 +14,21 @@ from PIL import Image
 from plyfile import PlyData
 from unittest.mock import patch
 
-from validation import load_config, main, parse_args
-from inference import resolve_scene_inputs
+from inference import load_config, main, parse_args, resolve_scene_inputs
 from src.models.models.rasterization import GaussianSplatRenderer, DPTDecoder
 from src.models.models.visual_transformer import VisualGeometryTransformer
 from src.utils.checkpoints import load_model_weights
-from src.utils.scene_io import build_views, load_cameras_json, preprocess_view, export_gaussians, export_points
+from src.utils.save_utils import save_gs_ply
+from src.utils.scene_io import (build_views, crop_report, load_cameras_json, preprocess_view,
+                                export_gaussians, export_points)
 
 
 class InferenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Resolve symlinked temp dirs (macOS /var -> /private/var), as resolve_scene_inputs does.
+        self.root = Path(self.tmp.name).resolve()
 
     def images(self):
         folder = self.root / 'scene/images'
@@ -52,6 +54,55 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(rgb.shape, (3, 28, 28))
         self.assertAlmostEqual(intrinsic[0, 0].item(), 50, places=5)
         self.assertAlmostEqual(intrinsic[1, 1].item(), 50, places=5)
+
+    def test_crop_report_measures_kept_frame_and_suggests_aspect_matched_resolution(self):
+        coverage, frame, suggestion = crop_report((1920, 1080), None, (756, 756))
+        self.assertAlmostEqual(coverage, 0.5625, places=4)
+        self.assertEqual((frame, suggestion), ((1920, 1080), (1008, 560)))
+        self.assertEqual(crop_report((1024, 1024), None, (756, 756)), (1.0, (1024, 1024), (756, 756)))
+        self.assertEqual(crop_report((3024, 4032), None, (756, 756))[2], (644, 868))
+        # Pose mode: the frame is the symmetric crop around the principal point (600x1000 here).
+        # No --resolution can enlarge it, so coverage is measured within that frame.
+        off_center = np.array([[800., 0, 300], [0, 800, 500], [0, 0, 1]])
+        coverage, frame, suggestion = crop_report((1000, 1000), off_center, (756, 756))
+        self.assertAlmostEqual(coverage, 0.6, places=4)
+        self.assertEqual((frame, suggestion), ((600, 1000), (574, 966)))
+
+    def test_build_views_warns_once_when_resolution_crops_inputs(self):
+        folder = self.root / 'mixed/images'
+        folder.mkdir(parents=True)
+        for name, size in [('a', (140, 140)), ('b', (210, 140)), ('c', (210, 140))]:
+            Image.new('RGB', size).save(folder / f'{name}.png')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            build_views(str(folder), resolution_wh=(140, 140))
+        self.assertEqual(out.getvalue().count('[Warning]'), 1)  # one line, worst view only
+        self.assertIn('210x140', out.getvalue())
+        self.assertIn('--resolution 168 112', out.getvalue())
+        (folder / 'a.png').unlink()  # a square view would itself be cropped at 3:2
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            build_views(str(folder), resolution_wh=(168, 112))
+        self.assertNotIn('[Warning]', out.getvalue())
+
+    def test_following_the_crop_suggestion_clears_the_warning(self):
+        folder = self.root / 'wide/images'
+        folder.mkdir(parents=True)
+        Image.new('RGB', (1920, 1080)).save(folder / 'b.png')
+        cameras = self.root / 'wide/prior_camera.json'
+        cameras.write_text(json.dumps({  # principal point 150 px right of center
+            'extrinsics': [{'camera_id': 'b', 'matrix': np.eye(4).tolist()}],
+            'intrinsics': [{'camera_id': 'b', 'matrix': [[1000, 0, 1110], [0, 1000, 540], [0, 0, 1]]}]}))
+        for camera_path in (None, str(cameras)):
+            with self.subTest(pose=camera_path is not None):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    build_views(str(folder), camera_path, resolution_wh=(756, 756))
+                suggested = tuple(map(int, re.findall(r'--resolution (\d+) (\d+)', out.getvalue())[-1]))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    build_views(str(folder), camera_path, resolution_wh=suggested)
+                self.assertNotIn('[Warning]', out.getvalue())
 
     def test_camera_matching_and_first_view_alignment(self):
         folder = self.images()
@@ -249,7 +300,7 @@ class InferenceTests(unittest.TestCase):
                 load_config(args)
 
     def test_documented_camera_json_matches_loader(self):
-        guide = (Path(__file__).resolve().parents[1] / 'prepare_data.md').read_text()
+        guide = (Path(__file__).resolve().parents[1] / 'docs/prepare_data.md').read_text()
         data = json.loads(re.search(r'```json\n(.*?)\n```', guide, re.S).group(1))
         path = self.root / 'prior_camera.json'
         path.write_text(json.dumps(data))
@@ -301,6 +352,28 @@ class InferenceTests(unittest.TestCase):
         torch.testing.assert_close(merged['scales'][0][:, 0], torch.tensor([2.5, 5.]))
         torch.testing.assert_close(merged['opacities'][0], torch.tensor([2.5, 2.]))
         self.assertEqual(renderer.merge_voxels(splats, torch.zeros(1, 3, dtype=torch.bool))['means'][0].shape, (0, 3))
+
+    def merge_fixture(self, means, scales=None, dtype=torch.float32):
+        n = len(means)
+        return dict(means=torch.tensor([means], dtype=dtype), weights=torch.ones(1, n),
+                    scales=torch.tensor([scales or [[1.] * 3] * n]),
+                    quats=torch.tensor([[[1., 0., 0., 0.]] * n]),
+                    opacities=torch.full((1, n), 0.5), sh=torch.zeros(1, n, 1, 3))
+
+    def test_voxel_merge_keeps_voxels_whose_flat_index_would_overflow(self):
+        far = float(2 ** 32 - 1)  # float64 stays exact, so the int64 flat key wraps to a collision
+        splats = self.merge_fixture([[0., 0., 0.], [1., 0., 0.], [0., far, far]], dtype=torch.float64)
+        merged = GaussianSplatRenderer(voxel_size=1).merge_voxels(splats, torch.ones(1, 3, dtype=torch.bool))
+        torch.testing.assert_close(merged['means'][0], splats['means'][0, [0, 2, 1]])
+
+    def test_voxel_merge_drops_non_finite_gaussians(self):
+        renderer, inf, nan = GaussianSplatRenderer(voxel_size=1), float('inf'), float('nan')
+        keep = lambda n: torch.ones(1, n, dtype=torch.bool)
+        merged = renderer.merge_voxels(self.merge_fixture([[0.5, 0, 0], [inf, 0, 0], [2.5, 0, 0]]), keep(3))
+        torch.testing.assert_close(merged['means'][0], torch.tensor([[0.5, 0., 0.], [2.5, 0., 0.]]))
+        merged = renderer.merge_voxels(self.merge_fixture([[0.5, 0, 0], [0.6, 0, 0]], [[1.] * 3, [nan] * 3]), keep(2))
+        torch.testing.assert_close(merged['scales'][0], torch.ones(1, 3))
+        self.assertEqual(renderer.merge_voxels(self.merge_fixture([[nan, 0, 0]]), keep(1))['means'][0].shape, (0, 3))
 
     def test_gaussian_spacing_normalization_sets_spacing_and_preserves_geometry(self):
         renderer = GaussianSplatRenderer(spacing_target=0.125)
@@ -441,6 +514,23 @@ class InferenceTests(unittest.TestCase):
         self.assertAlmostEqual(float(vertex['scale_0'][0]), np.log(0.1), places=6)
         self.assertAlmostEqual(float(vertex['opacity'][0]), 0)
         self.assertEqual(int(PlyData.read(self.root / 'points.ply')['vertex']['red'][0]), 255)
+
+    def test_gaussian_ply_rows_follow_3dgs_layout(self):
+        n = 5
+        means = torch.arange(n * 3, dtype=torch.float32).reshape(n, 3)
+        scales = torch.linspace(0.01, 0.3, n * 3).reshape(n, 3)
+        quats = torch.nn.functional.normalize(torch.arange(1., n * 4 + 1).reshape(n, 4), dim=-1)
+        dc = torch.linspace(-1, 1, n * 3).reshape(n, 3)
+        opacities = torch.linspace(0.1, 0.9, n)
+        save_gs_ply(self.root / 'rows.ply', means, scales, quats, dc, opacities, quantile_threshold=None)
+        vertex = PlyData.read(self.root / 'rows.ply')['vertex'].data
+        names = ('x', 'y', 'z', 'nx', 'ny', 'nz', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity',
+                 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3')
+        self.assertEqual(vertex.dtype.names, names)
+        # 3DGS storage: raw SH DC, opacity logit, log scale, wxyz quaternion, zero normals.
+        expected = torch.cat([means, torch.zeros(n, 3), dc, torch.logit(opacities)[:, None],
+                              scales.log(), quats], dim=1).numpy()
+        np.testing.assert_array_equal(np.stack([vertex[k] for k in names], axis=1), expected)
 
 
 if __name__ == '__main__':

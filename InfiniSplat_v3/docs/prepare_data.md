@@ -14,7 +14,7 @@ data/my_scene/
 │   └── ...
 └── prior_camera.json  # required for pose conditioning
 ```
-One example scene per category is available under [examples/](examples/). Each category directory contains `images/` and `prior_camera.json` directly, for example `examples/object/images/` and `examples/object/prior_camera.json`. Pass the category directory as `--input_path`, such as `--input_path examples/object`.
+One example scene per category is available under [examples/](../examples/). Each category directory contains `images/` and `prior_camera.json` directly, for example `examples/object/images/` and `examples/object/prior_camera.json`. Pass the category directory as `--input_path`, such as `--input_path examples/object`.
 
 Pass the scene directory itself, for example `--input_path data/my_scene`. Images are read from its `images/` subdirectory. `--mode pose` automatically loads `prior_camera.json` from the scene directory and reports an error if it is missing. `--mode rgb` requires only `images/` and ignores any camera JSON file.
 
@@ -35,7 +35,7 @@ A camera position alone, a camera's EXIF focal length, or a list of poses withou
 | A JSON already following this repository's schema | Run `check` below, then use it directly |
 | Images without poses or intrinsics | Run `python inference.py --input_path data/my_scene --mode rgb` |
 
-[scripts/convert_cameras.py](scripts/convert_cameras.py) runs on CPU with NumPy and Pillow. It needs no model weights, CUDA, PyTorch, or pycolmap. It checks the output using the same camera validation code as inference.
+[scripts/convert_cameras.py](../scripts/convert_cameras.py) runs on CPU with NumPy and Pillow. It needs no model weights, CUDA, PyTorch, or pycolmap. It checks the output using the same camera validation code as inference.
 
 ### A. Convert a COLMAP reconstruction
 
@@ -112,7 +112,7 @@ python inference.py --input_path data/my_scene --mode pose --output_path outputs
 
 The checker verifies image coverage, unique IDs, finite rigid pose matrices, positive focal lengths, zero skew, and principal points inside the input images. It cannot verify calibration accuracy or detect that you declared the wrong c2w/w2c convention. COLMAP conversion additionally checks image dimensions against the model. Existing output JSON files are preserved unless conversion is run with `--overwrite`.
 
-You can inspect a real input at [examples/aerial/prior_camera.json](examples/aerial/prior_camera.json). A small editable [schema template](examples/prior_camera.template.json) is also provided. Its placeholder poses/K illustrate the layout and must be replaced with your own calibration values.
+You can inspect a real input at [examples/aerial/prior_camera.json](../examples/aerial/prior_camera.json). A small editable [schema template](../examples/prior_camera.template.json) is also provided. Its placeholder poses/K illustrate the layout and must be replaced with your own calibration values.
 
 ## JSON schema and coordinate convention
 
@@ -176,7 +176,7 @@ By default cameras are re-anchored to the first input view. `--no_cam_align` kee
 
 ## Panorama to 24 perspective views
 
-Use [scripts/convert_panorama.py](scripts/convert_panorama.py) for a **full 360° × 180° equirectangular** image with a 2:1 aspect ratio. Cubemaps, partial panoramas, and fisheye images must first be converted to this format. The tool runs on CPU with NumPy and Pillow; it requires no PyTorch, CUDA, or model weights.
+Use [scripts/convert_panorama.py](../scripts/convert_panorama.py) for a **full 360° × 180° equirectangular** image with a 2:1 aspect ratio. Cubemaps, partial panoramas, and fisheye images must first be converted to this format. The tool runs on CPU with NumPy and Pillow; it requires no PyTorch, CUDA, or model weights.
 
 ```bash
 python scripts/convert_panorama.py \
