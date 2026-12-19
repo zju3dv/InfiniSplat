@@ -19,7 +19,8 @@ from src.models.models.rasterization import GaussianSplatRenderer, DPTDecoder
 from src.models.models.visual_transformer import VisualGeometryTransformer
 from src.utils.checkpoints import load_model_weights
 from src.utils.save_utils import save_gs_ply
-from src.utils.scene_io import build_views, load_cameras_json, preprocess_view, export_gaussians, export_points
+from src.utils.scene_io import (build_views, crop_report, load_cameras_json, preprocess_view,
+                                export_gaussians, export_points)
 
 
 class InferenceTests(unittest.TestCase):
@@ -53,6 +54,34 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(rgb.shape, (3, 28, 28))
         self.assertAlmostEqual(intrinsic[0, 0].item(), 50, places=5)
         self.assertAlmostEqual(intrinsic[1, 1].item(), 50, places=5)
+
+    def test_crop_report_measures_kept_area_and_suggests_aspect_matched_resolution(self):
+        coverage, suggestion = crop_report((1920, 1080), None, (756, 756))
+        self.assertAlmostEqual(coverage, 0.5625, places=4)
+        self.assertEqual(suggestion, (1008, 560))
+        self.assertEqual(crop_report((1024, 1024), None, (756, 756)), (1.0, (756, 756)))
+        self.assertEqual(crop_report((3024, 4032), None, (756, 756))[1], (644, 868))
+        off_center = np.array([[800., 0, 300], [0, 800, 500], [0, 0, 1]])
+        coverage, suggestion = crop_report((1000, 1000), off_center, (756, 756))
+        self.assertAlmostEqual(coverage, 0.36, places=4)
+        self.assertEqual(suggestion, (574, 966))
+
+    def test_build_views_warns_once_when_resolution_crops_inputs(self):
+        folder = self.root / 'mixed/images'
+        folder.mkdir(parents=True)
+        for name, size in [('a', (140, 140)), ('b', (210, 140)), ('c', (210, 140))]:
+            Image.new('RGB', size).save(folder / f'{name}.png')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            build_views(str(folder), resolution_wh=(140, 140))
+        self.assertEqual(out.getvalue().count('[Warning]'), 1)  # one line, worst view only
+        self.assertIn('210x140', out.getvalue())
+        self.assertIn('--resolution 168 112', out.getvalue())
+        (folder / 'a.png').unlink()  # a square view would itself be cropped at 3:2
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            build_views(str(folder), resolution_wh=(168, 112))
+        self.assertNotIn('[Warning]', out.getvalue())
 
     def test_camera_matching_and_first_view_alignment(self):
         folder = self.images()

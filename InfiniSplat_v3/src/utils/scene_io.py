@@ -1,5 +1,6 @@
 # Modified for SplatAnything: inference-only release.
 """Image preprocessing and PLY/depth export."""
+import math
 from pathlib import Path
 import cv2
 import numpy as np
@@ -49,6 +50,25 @@ def preprocess_view(image: 'PIL.Image.Image', K: np.ndarray=None, resolution_wh=
         return (img_t, K_t)
     return (img_t, K_t, torch.from_numpy(np.ascontiguousarray(depthmap, dtype=np.float32)))
 
+def crop_report(image_size, K=None, resolution_wh=(756, 756)):
+    """Return (fraction of the image area preprocess_view keeps, aspect-matched (W, H)).
+
+    Mirrors preprocess_view: crop symmetrically around the rounded principal point, resize to
+    cover resolution_wh, then center-crop. The suggested resolution follows the crop's aspect
+    ratio in multiples of 14 without exceeding the pixel budget of resolution_wh.
+    """
+    (width, height) = image_size
+    K = _centered_default_intrinsics(image_size) if K is None else np.asarray(K, dtype=np.float32)
+    (cx, cy) = (int(v) for v in K[:2, 2].round())
+    (crop_w, crop_h) = (2 * min(cx, width - cx), 2 * min(cy, height - cy))
+    (out_w, out_h) = resolution_wh
+    scale = max(out_w / crop_w, out_h / crop_h)
+    coverage = out_w * out_h / (scale * scale * width * height)
+    budget = out_w * out_h
+    suggestion = tuple(max(14, int(math.sqrt(budget * a / b) // 14) * 14)
+                       for (a, b) in ((crop_w, crop_h), (crop_h, crop_w)))
+    return (coverage, suggestion)
+
 def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756), device='cpu', cam_align: bool=True, sky_segmenter: 'SkySegmenter'=None, sky_max_fraction: float=0.95):
     (img_paths, scene_name) = prepare_input(input_path)
     if scene_name in ('images', 'image', 'imgs') and Path(input_path).parent.name:
@@ -61,13 +81,18 @@ def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756
     else:
         (extr_map, intr_map) = ({}, {})
     (imgs, Ks, c2ws, depths, sky_masks) = ([], [], [], [], [])
+    worst_crop = None
     for p in img_paths:
         stem = Path(p).stem
         if has_camera_prior and (stem not in extr_map or stem not in intr_map):
             raise ValueError(f"No camera entry (extrinsics/intrinsics) for image '{stem}' in {cameras_path}.")
         prior_d = None
         K = intr_map[stem] if has_camera_prior else None
-        out = preprocess_view(PIL.Image.open(p), K, resolution_wh, depthmap=prior_d)
+        image = PIL.Image.open(p)
+        out = preprocess_view(image, K, resolution_wh, depthmap=prior_d)
+        (coverage, suggestion) = crop_report(image.size, K, resolution_wh)
+        if worst_crop is None or coverage < worst_crop[0]:
+            worst_crop = (coverage, image.size, suggestion)
         if prior_d is None:
             (img_t, K2) = out
         else:
@@ -85,6 +110,11 @@ def build_views(input_path: str, cameras_path: str=None, resolution_wh=(756, 756
                 print(f"[SkySeg] '{stem}': sky fraction {frac:.2%} > {sky_max_fraction:.0%} -> leaving view UNFILTERED (likely false positive).")
                 sky = np.zeros_like(sky)
             sky_masks.append(torch.from_numpy(sky))
+    (coverage, (width, height), (suggested_w, suggested_h)) = worst_crop
+    if coverage < 0.9:
+        print(f'[Warning] --resolution {resolution_wh[0]} {resolution_wh[1]} keeps {coverage:.0%} of '
+              f'{width}x{height} inputs (center crop); for the full frame use '
+              f'--resolution {suggested_w} {suggested_h}.')
     imgs = torch.stack(imgs).unsqueeze(0).to(device)
     views = {'img': imgs}
     if has_camera_prior:
